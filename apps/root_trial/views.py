@@ -95,7 +95,7 @@ def approve_web_login(request):
         # and browser-session checks for every existing business identity.
         return portal_views.approve(request)
     token = _body(request).get("token")
-    if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token):
+    if not portal_views.valid_login_token(token):
         return error("登录二维码无效。")
     challenge = WebLoginChallenge.objects.filter(
         token_digest=portal_views.digest(token),

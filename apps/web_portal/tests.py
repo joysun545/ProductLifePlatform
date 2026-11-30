@@ -1,8 +1,9 @@
 import json
 import time
 from datetime import timedelta
+from unittest.mock import patch
 from django.conf import settings
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.utils import timezone
 from account.models import User, Organization, OrganizationRelation, OrganizationType, OrganizationRole, UserOrganization
 from account.services.auth_service import issue_access_token
@@ -65,6 +66,54 @@ class PortalTests(TestCase):
         self.assertContains(self.client.get(address + "?section=prices"), "产品型号价格")
         profile.managed_roles.clear()
         self.assertEqual(self.client.get(address).status_code, 403)
+
+    @override_settings(WEB_NATIVE_SCAN_ENABLED=True, WEB_NATIVE_SCAN_ENV_VERSION="trial")
+    def test_native_code_uses_same_browser_grant_as_legacy(self):
+        from .views import digest
+
+        browser = Client(enforce_csrf_checks=True)
+        intruder = Client(enforce_csrf_checks=True)
+        csrf = self.csrf(browser)
+        with patch("web_portal.views.generate_unlimited_miniprogram_code",
+                   return_value=(b"wechat image", "image/png")) as generate:
+            result = browser.post("/pldp/web/portal/api/start/?mode=wechat",
+                                  HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["data"]["scan_mode"], "wechat")
+        args = generate.call_args.kwargs
+        self.assertEqual(args["page"], "pages/account/web_login/web_login")
+        self.assertEqual(args["env_version"], "trial")
+        self.assertRegex(args["scene"], r"^[a-f0-9]{32}$")
+        row = WebLoginChallenge.objects.get(token_digest=digest(args["scene"]))
+        self.assertIsNone(row.approved_at)
+
+        def approve_as(user):
+            return Client().post(
+                "/pldp/web/portal/api/approve/", {"token": args["scene"]},
+                content_type="application/json",
+                HTTP_AUTHORIZATION="Bearer " + issue_access_token(user),
+            )
+
+        visitor_response = approve_as(self.tourist)
+        self.assertEqual(visitor_response.json()["data"]["status"], "trial_required")
+        self.assertIsNone(WebLoginChallenge.objects.get(pk=row.pk).approved_at)
+        self.assertEqual(approve_as(self.users["factory_sales"]).status_code, 403)
+        self.assertEqual(approve_as(self.users["factory_admin"]).status_code, 200)
+        self.assertEqual(approve_as(self.users["factory_admin"]).status_code, 410)
+        self.assertEqual(self.post("status", c=intruder).status_code, 410)
+        self.assertEqual(self.post("status", c=browser).json()["data"]["status"], "ready")
+        self.assertTrue(browser.get("/pldp/web/portal/api/session/").json()["data"]["logged_in"])
+
+    @override_settings(WEB_NATIVE_SCAN_ENABLED=True)
+    def test_native_generation_error_falls_back_to_legacy(self):
+        from common.services.wechat_miniprogram_code import WeChatMiniProgramCodeError
+
+        with patch("web_portal.views.generate_unlimited_miniprogram_code",
+                   side_effect=WeChatMiniProgramCodeError("unavailable")):
+            result = self.client.post("/pldp/web/portal/api/start/?mode=wechat",
+                                      HTTP_X_CSRFTOKEN=self.csrf(self.client))
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["data"]["scan_mode"], "legacy")
 
     def test_no_csrf_cannot_start(self):
         self.assertEqual(self.client.post('/pldp/web/portal/api/start/').status_code,403)

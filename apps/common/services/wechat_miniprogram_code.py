@@ -64,10 +64,11 @@ def generate_unlimited_miniprogram_code(
     scene,
     page,
     width=430,
+    env_version=None,
 ):
     """返回 ``(图片字节, Content-Type)``。
 
-    ``scene`` 只放 32 位邀请 UUID 十六进制值，具体业务数据仍由后端查询。
+    ``scene`` 只放业务标识，具体业务数据仍由后端查询。
     开发阶段默认打开体验版；正式发布前把
     ``WECHAT_MINIPROGRAM_ENV_VERSION`` 配置为 ``release``。
     """
@@ -79,7 +80,8 @@ def generate_unlimited_miniprogram_code(
     if not page:
         raise WeChatMiniProgramCodeError("小程序码目标页面不能为空")
 
-    env_version = _setting("WECHAT_MINIPROGRAM_ENV_VERSION", "trial").lower()
+    if env_version is None:
+        env_version = _setting("WECHAT_MINIPROGRAM_ENV_VERSION", "trial").lower()
     if env_version not in {"develop", "trial", "release"}:
         raise WeChatMiniProgramCodeError(
             "WECHAT_MINIPROGRAM_ENV_VERSION 配置不正确"

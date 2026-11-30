@@ -1,11 +1,13 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 from datetime import timedelta
 from io import BytesIO
 import qrcode
+from django.conf import settings
 from django.contrib.auth import login, logout as auth_logout
 from django.core.exceptions import PermissionDenied
 from django.http import JsonResponse
@@ -17,14 +19,21 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt, csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 from account.services.auth_service import authenticate_request, ApiAuthenticationError, _wechat_token_binding
+from common.services.wechat_miniprogram_code import (
+    WeChatMiniProgramCodeError, generate_unlimited_miniprogram_code,
+)
 from .models import WebLoginChallenge
 from .access import GRANT, MODULES, principal_for, browser_principal
 
 CHALLENGE='pldp_web_challenge_v1'
 LOGIN_SECONDS=1800
 QR_SECONDS=300
+WECHAT_LOGIN_PAGE = "pages/account/web_login/web_login"
 
 def digest(v):return hashlib.sha256(str(v).encode()).hexdigest()
+def valid_login_token(value):
+    return isinstance(value, str) and re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{64})", value) is not None
+
 def response(data=None,msg='',code=0,http=200):return JsonResponse({'code':code,'msg':msg,'data':data or {}},status=http)
 def error(msg,http=400):return response(msg=str(msg),code=http,http=http)
 def body(request):
@@ -50,17 +59,57 @@ def start(request):
             browser_principal(request)
             return response({'status':'ready','redirect':'/pldp/web/portal/'})
         except PermissionDenied:pass
-    if not request.session.session_key:request.session.create()
-    old=request.session.pop(CHALLENGE,None)
-    if old:WebLoginChallenge.objects.filter(pk=old,consumed_at__isnull=True).delete()
-    token=secrets.token_hex(32);now=timezone.now()
-    challenge=WebLoginChallenge.objects.create(token_digest=digest(token),browser_digest=digest(request.session.session_key),expires_at=now+timedelta(seconds=QR_SECONDS))
-    request.session[CHALLENGE]=challenge.pk
-    qr=qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,box_size=8,border=4)
-    qr.add_data('PLDP_WEB_LOGIN|'+token);qr.make(fit=True)
-    stream=BytesIO();qr.make_image(fill_color='#102d27',back_color='white').save(stream,format='PNG')
-    WebLoginChallenge.objects.filter(expires_at__lt=now-timedelta(days=1)).delete()
-    return response({'qr_image':'data:image/png;base64,'+base64.b64encode(stream.getvalue()).decode(),'expires_in':QR_SECONDS,'status':'pending'})
+    use_wechat = (
+        request.GET.get("mode") == "wechat"
+        and getattr(settings, "WEB_NATIVE_SCAN_ENABLED", os.environ.get("WEB_NATIVE_SCAN_ENABLED") == "1")
+    )
+    mode = "legacy"
+    token = None
+    if use_wechat:
+        scene = secrets.token_hex(16)
+        try:
+            image, content_type = generate_unlimited_miniprogram_code(
+                scene=scene,
+                page=WECHAT_LOGIN_PAGE,
+                env_version=getattr(
+                    settings, "WEB_NATIVE_SCAN_ENV_VERSION",
+                    os.environ.get("WEB_NATIVE_SCAN_ENV_VERSION", "release").strip().lower(),
+                ),
+            )
+            if content_type in {"image/png", "image/jpeg"}:
+                token = scene
+                mode = "wechat"
+        except WeChatMiniProgramCodeError:
+            # The original login remains available if WeChat cannot issue a code.
+            pass
+    if token is None:
+        token = secrets.token_hex(32)
+        qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=4)
+        qr.add_data("PLDP_WEB_LOGIN|" + token)
+        qr.make(fit=True)
+        stream = BytesIO()
+        qr.make_image(fill_color="#102d27", back_color="white").save(stream, format="PNG")
+        image, content_type = stream.getvalue(), "image/png"
+
+    if not request.session.session_key:
+        request.session.create()
+    old = request.session.pop(CHALLENGE, None)
+    if old:
+        WebLoginChallenge.objects.filter(pk=old, consumed_at__isnull=True).delete()
+    now = timezone.now()
+    challenge = WebLoginChallenge.objects.create(
+        token_digest=digest(token),
+        browser_digest=digest(request.session.session_key),
+        expires_at=now + timedelta(seconds=QR_SECONDS),
+    )
+    request.session[CHALLENGE] = challenge.pk
+    WebLoginChallenge.objects.filter(expires_at__lt=now - timedelta(days=1)).delete()
+    return response({
+        "qr_image": f"data:{content_type};base64," + base64.b64encode(image).decode("ascii"),
+        "expires_in": QR_SECONDS,
+        "status": "pending",
+        "scan_mode": mode,
+    })
 
 @never_cache
 @csrf_exempt
@@ -69,7 +118,7 @@ def approve(request):
     if not (request.headers.get('Authorization') or '').lower().startswith('bearer '):return error('请在小程序登录后扫码。',401)
     try:
         user=authenticate_request(request);p=principal_for(user);token=body(request).get('token')
-        if not isinstance(token,str) or not re.fullmatch('[a-f0-9]{64}',token):return error('登录二维码无效。')
+        if not valid_login_token(token):return error('登录二维码无效。')
         now=timezone.now()
         changed=WebLoginChallenge.objects.filter(token_digest=digest(token),expires_at__gt=now,approved_at__isnull=True,consumed_at__isnull=True).update(user=user,principal=p,binding=_wechat_token_binding(user),approved_at=now)
         if changed!=1:return error('二维码已过期或已授权，请在电脑端刷新。',410)
