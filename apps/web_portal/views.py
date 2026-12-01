@@ -30,6 +30,7 @@ MOBILE_TRIAL = 'pldp_mobile_trial_v1'
 LOGIN_SECONDS=1800
 QR_SECONDS=300
 WECHAT_LOGIN_PAGE = "pages/account/web_login/web_login"
+WECHAT_MOBILE_ENTRY_PAGE = "pages/index/index"
 
 def digest(v):return hashlib.sha256(str(v).encode()).hexdigest()
 def valid_login_token(value):
@@ -78,7 +79,7 @@ def start(request):
         token = secrets.token_hex(16)
         try:
             link = generate_miniprogram_url_link(
-                page=WECHAT_LOGIN_PAGE, token=token, env_version=app_version,
+                page=WECHAT_MOBILE_ENTRY_PAGE, token=token, env_version=app_version,
             )
         except WeChatMiniProgramCodeError as exc:
             return error(exc, 502)

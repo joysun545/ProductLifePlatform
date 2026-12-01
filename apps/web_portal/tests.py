@@ -130,6 +130,7 @@ class PortalTests(TestCase):
         self.assertEqual(started.status_code, 200)
         self.assertEqual(started.json()["data"]["url_link"], "https://wxaurl.cn/PLDP_TEST")
         self.assertNotIn("qr_image", started.json()["data"])
+        self.assertEqual(generate.call_args.kwargs["page"], "pages/index/index")
         return generate.call_args.kwargs["token"]
 
     def confirm_mobile(self, token, user):
