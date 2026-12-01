@@ -67,6 +67,7 @@ const retry=dialog.querySelector('#pldp-mobile-retry');
 const apply=dialog.querySelector('#pldp-mobile-apply');
 const form=dialog.querySelector('form');
 let mobileIntent='login', mobileRun=0, mobileTimer, mobileRequest, mobileCancelling=false, uploaded, submissionKey;
+let mobileWaiting=false, mobilePolling=false;
 function showTrial(){
  mobileTitle.textContent='申请试用';
  apply.hidden=true;
@@ -77,6 +78,7 @@ async function openMobile(intent){
  if(mobileRequest||mobileCancelling)return;
  mobileIntent=intent;
  const run=++mobileRun;
+ mobileWaiting=false;
  clearTimeout(mobileTimer);
  form.hidden=retry.hidden=apply.hidden=wechatLink.hidden=true;
  mobileTitle.textContent=intent==='trial'?'申请试用':'微信登录';
@@ -106,12 +108,19 @@ async function openMobile(intent){
  }finally{mobileRequest=null;}
 }
 async function pollMobile(run){
- if(run!==mobileRun||!dialog.open)return;
+ if(run!==mobileRun||!dialog.open||!mobileWaiting||mobilePolling)return;
+ clearTimeout(mobileTimer);
+ mobilePolling=true;
  try{
   const result=await call('status');
   if(run!==mobileRun||!dialog.open)return;
-  if(result.status==='ready'){location.assign('/pldp/web/portal/');return;}
+  if(result.status==='ready'){
+   mobileWaiting=false;
+   location.replace('/pldp/web/portal/');
+   return;
+  }
   if(result.status==='trial_required'){
+   mobileWaiting=false;
    wechatLink.hidden=true;
    const trial=await call('mobile-trial','GET');
    if(run!==mobileRun)return;
@@ -124,21 +133,29 @@ async function pollMobile(run){
    return;
   }
   if(result.status==='denied'){
+   mobileWaiting=false;
    wechatLink.hidden=true;retry.hidden=false;
    mobileMessage.textContent=result.message;
    return;
   }
-  mobileTimer=setTimeout(()=>pollMobile(run),1500);
  }catch(error){
-  if(run===mobileRun){mobileMessage.textContent=error.message;retry.hidden=false;wechatLink.hidden=true;}
+  if(run===mobileRun){mobileWaiting=false;mobileMessage.textContent=error.message;retry.hidden=false;wechatLink.hidden=true;}
+ }finally{
+  mobilePolling=false;
+  if(mobileWaiting&&dialog.open)mobileTimer=setTimeout(()=>pollMobile(mobileRun),1500);
  }
 }
 wechatLink.addEventListener('click',()=>{
- clearTimeout(mobileTimer);
- mobileMessage.textContent='请在微信中确认，再返回本页。';
- const run=++mobileRun;
- mobileTimer=setTimeout(()=>pollMobile(run),1500);
+ mobileMessage.textContent='请在微信中确认。返回本页后将自动继续。';
+ mobileWaiting=true;
+ void pollMobile(mobileRun);
 });
+function resumeMobile(){
+ if(!document.hidden)void pollMobile(mobileRun);
+}
+document.addEventListener('visibilitychange',resumeMobile);
+window.addEventListener('pageshow',resumeMobile);
+window.addEventListener('focus',resumeMobile);
 retry.onclick=()=>openMobile(mobileIntent);
 apply.onclick=showTrial;
 form.elements.license.onchange=()=>{uploaded=null;submissionKey=null;};
@@ -179,6 +196,7 @@ form.onsubmit=async event=>{
 dialog.querySelector('#pldp-mobile-close').onclick=()=>dialog.close();
 dialog.addEventListener('close',async()=>{
  mobileCancelling=true;
+ mobileWaiting=false;
  ++mobileRun;
  clearTimeout(mobileTimer);
  form.reset();uploaded=null;submissionKey=null;
