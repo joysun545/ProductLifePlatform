@@ -7,6 +7,12 @@ import json
 import re
 from functools import wraps
 
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
+from django.utils.crypto import constant_time_compare
+from django.views.decorators.csrf import csrf_protect
+from web_portal.access import principal_for
+from account.services.auth_service import _wechat_token_binding
 from django.http import FileResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -90,19 +96,34 @@ def approve_web_login(request):
     """Offer eligible visitors an application without weakening Web login."""
     user = _bearer_user(request)
     candidate = eligibility(user)
-    if not candidate.get("eligible"):
-        # Keep the original role matrix, WeChat binding, challenge consumption
-        # and browser-session checks for every existing business identity.
-        return portal_views.approve(request)
     token = _body(request).get("token")
     if not portal_views.valid_login_token(token):
-        return error("登录二维码无效。")
-    challenge = WebLoginChallenge.objects.filter(
-        token_digest=portal_views.digest(token),
-        expires_at__gt=timezone.now(),
-        approved_at__isnull=True,
-        consumed_at__isnull=True,
-    ).first()
+        return error("微信授权凭证无效。")
+    now = timezone.now()
+    pending = WebLoginChallenge.objects.filter(
+        token_digest=portal_views.digest(token), expires_at__gt=now,
+        approved_at__isnull=True, consumed_at__isnull=True,
+    )
+    challenge = pending.first()
+    intent = challenge.principal.get("mobile_intent") if challenge else None
+    if intent:
+        if candidate["eligible"]:
+            result = "trial_required"
+        elif intent == "trial":
+            result = "denied"
+        else:
+            try:
+                principal_for(user)
+            except PermissionDenied:
+                result = "denied"
+            else:
+                return portal_views.approve(request)
+        if pending.update(user=user, principal={"mobile_result": result},
+                          binding=_wechat_token_binding(user), approved_at=now) != 1:
+            return error("微信授权已失效，请返回网页重试。", 410)
+        return response({"status": result, "return_to_browser": True})
+    if not candidate["eligible"]:
+        return portal_views.approve(request)
     if challenge is None:
         return error("二维码已过期或已授权，请在电脑端刷新。", 410)
     application = get_own_application(user)
@@ -240,3 +261,54 @@ def license_file(request, upload_id):
     result["X-Content-Type-Options"] = "nosniff"
     result["Content-Security-Policy"] = "default-src 'none'; sandbox"
     return result
+
+
+def _mobile_trial_user(request):
+    grant = request.session.get(portal_views.MOBILE_TRIAL) or {}
+    if grant.get("expires_at", 0) <= timezone.now().timestamp():
+        raise RootTrialError("请先重新确认微信账号。", "WECHAT_REQUIRED", 403)
+    user = get_user_model().objects.filter(pk=grant.get("user_id"), is_active=True).first()
+    if not user or not constant_time_compare(grant.get("binding", ""), _wechat_token_binding(user)):
+        raise RootTrialError("微信账号已变更，请重新确认。", "WECHAT_REQUIRED", 403)
+    return user
+
+
+@never_cache
+@csrf_protect
+@require_GET
+@api_errors
+def mobile_trial_context(request):
+    user = _mobile_trial_user(request)
+    return response({"eligibility": eligibility(user)})
+
+
+@never_cache
+@csrf_protect
+@require_POST
+@api_errors
+def mobile_trial_license(request):
+    user = _mobile_trial_user(request)
+    files = request.FILES.getlist("license")
+    if len(files) != 1:
+        raise RootTrialError("请选择一张营业执照图片。")
+    return response(license_payload(create_license_upload(user, files[0])))
+
+
+@never_cache
+@csrf_protect
+@require_POST
+@api_errors
+def mobile_trial_submit(request):
+    user = _mobile_trial_user(request)
+    data = _body(request)
+    name = str(data.get("contact_name") or "").strip()
+    phone = str(data.get("contact_phone") or "").strip()
+    if not 1 <= len(name) <= 64 or any(ord(char) < 32 for char in name):
+        raise RootTrialError("请填写有效的联系人姓名。")
+    if not re.fullmatch(r"1[3-9][0-9]{9}", phone):
+        raise RootTrialError("请填写有效的 11 位手机号码。")
+    application, _ = submit_application(
+        user, data.get("organization_name"), data.get("license_upload_id"),
+        data.get("request_id"), contact_name=name, contact_phone=phone,
+    )
+    return response({"status_label": application.get_status_display()})

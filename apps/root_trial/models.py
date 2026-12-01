@@ -41,6 +41,8 @@ class RootTrialApplication(models.Model):
     )
     request_id = models.UUIDField(editable=False)
     organization_name = models.CharField(max_length=128)
+    contact_name = models.CharField(max_length=64, blank=True, default="")
+    contact_phone = models.CharField(max_length=24, blank=True, default="")
     license_upload = models.ForeignKey(
         RootTrialLicense, on_delete=models.PROTECT, related_name="applications",
     )

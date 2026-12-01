@@ -127,3 +127,30 @@ def generate_unlimited_miniprogram_code(
 
     image_type = response.headers.get("Content-Type") or "image/jpeg"
     return response.content, image_type.split(";", 1)[0]
+
+
+def generate_miniprogram_url_link(*, page, token, env_version):
+    """Generate a WeChat-approved link to the existing authorization page."""
+    from urllib.parse import urlsplit
+
+    if env_version not in {"develop", "trial", "release"}:
+        raise WeChatMiniProgramCodeError("微信小程序版本配置无效")
+    try:
+        response = requests.post(
+            "https://api.weixin.qq.com/wxa/generate_urllink",
+            params={"access_token": _access_token()},
+            json={"path": page, "query": "mobile_token=" + token,
+                  "env_version": env_version, "is_expire": True, "expire_type": 1, "expire_interval": 1},
+            timeout=10,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError):
+        raise WeChatMiniProgramCodeError("微信授权链接暂不可用，请重试。") from None
+    link = data.get("url_link", "") if isinstance(data, dict) else ""
+    if not isinstance(link, str):
+        raise WeChatMiniProgramCodeError("微信未返回有效的授权链接。")
+    parsed = urlsplit(link)
+    if parsed.scheme != "https" or parsed.netloc not in {"wxaurl.cn", "wxmpurl.cn"}:
+        raise WeChatMiniProgramCodeError("微信未返回有效的授权链接。")
+    return link

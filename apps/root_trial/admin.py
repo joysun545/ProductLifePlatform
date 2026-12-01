@@ -32,7 +32,7 @@ class RootTrialApplicationAdmin(admin.ModelAdmin):
     search_fields = ("organization_name", "applicant__username", "applicant__wx_nickname")
     ordering = ("-created_at", "-pk")
     readonly_fields = (
-        "applicant", "request_id", "organization_name", "license_entry", "status",
+        "applicant", "request_id", "organization_name", "contact_name", "contact_phone", "license_entry", "status",
         "reviewed_by", "reviewed_at", "review_reason", "organization", "identity",
         "created_at", "updated_at", "review_entry",
     )

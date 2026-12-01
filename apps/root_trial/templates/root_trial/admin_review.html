@@ -3,6 +3,7 @@
 <div id="content-main">
   <p><a href="{% url 'admin:root_trial_roottrialapplication_changelist' %}">返回申请列表</a></p>
   <h2>{{ application.organization_name }}</h2>
+  {% if application.contact_name %}<p>联系人 {{ application.contact_name }} · {{ application.contact_phone }}</p>{% endif %}
   <p>平台范围 · 申请编号：{{ application.id }} · 状态：{{ application.get_status_display }}</p>
   <p>申请人：{{ application.applicant }} · 提交时间：{{ application.created_at }}</p>
   <p><a href="{{ license_url }}" target="_blank" rel="noopener">查看企业营业执照</a></p>

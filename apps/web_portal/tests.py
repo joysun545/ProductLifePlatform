@@ -2,6 +2,10 @@ import json
 import time
 from datetime import timedelta
 from unittest.mock import patch
+from uuid import uuid4
+from io import BytesIO
+from django.core.files.uploadedfile import SimpleUploadedFile
+from PIL import Image
 from django.conf import settings
 from django.test import TestCase, Client, override_settings
 from django.utils import timezone
@@ -114,6 +118,64 @@ class PortalTests(TestCase):
                                       HTTP_X_CSRFTOKEN=self.csrf(self.client))
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json()["data"]["scan_mode"], "legacy")
+
+    def get_mobile_token(self, intent="login"):
+        csrf = self.csrf(self.client)
+        with patch("web_portal.views.generate_miniprogram_url_link",
+                   return_value="https://wxaurl.cn/PLDP_TEST") as generate:
+            started = self.client.post(
+                f"/pldp/web/portal/api/start/?mode=mobile&intent={intent}",
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+        self.assertEqual(started.status_code, 200)
+        self.assertEqual(started.json()["data"]["url_link"], "https://wxaurl.cn/PLDP_TEST")
+        self.assertNotIn("qr_image", started.json()["data"])
+        return generate.call_args.kwargs["token"]
+
+    def confirm_mobile(self, token, user):
+        return Client().post(
+            "/pldp/web/portal/api/approve/", {"token": token},
+            content_type="application/json",
+            HTTP_AUTHORIZATION="Bearer " + issue_access_token(user),
+        )
+
+    def test_mobile_confirmation_keeps_role_boundary(self):
+        token = self.get_mobile_token()
+        self.assertEqual(self.confirm_mobile(token, self.users["factory_sales"]).json()["data"]["status"], "denied")
+        self.assertEqual(self.post("status").json()["data"]["status"], "denied")
+        self.assertEqual(self.client.get("/pldp/web/portal/api/mobile-trial/").status_code, 403)
+        token = self.get_mobile_token()
+        self.assertEqual(self.confirm_mobile(token, self.users["factory_admin"]).status_code, 200)
+        self.assertEqual(self.post("status").json()["data"]["status"], "ready")
+
+    def test_mobile_trial_grant_upload_and_contact_submission(self):
+        from root_trial.models import RootTrialApplication
+
+        token = self.get_mobile_token("trial")
+        self.assertEqual(self.confirm_mobile(token, self.tourist).json()["data"]["status"], "trial_required")
+        self.assertEqual(self.post("status", c=Client(enforce_csrf_checks=True)).status_code, 410)
+        self.assertEqual(self.post("status").json()["data"]["status"], "trial_required")
+        self.assertFalse(self.client.get("/pldp/web/portal/api/session/").json()["data"]["logged_in"])
+        self.assertTrue(self.client.get("/pldp/web/portal/api/mobile-trial/").json()["data"]["eligibility"]["can_submit"])
+        stream = BytesIO()
+        Image.new("RGB", (100, 100), "white").save(stream, "PNG")
+        license = self.client.post(
+            "/pldp/web/portal/api/mobile-trial/license/",
+            {"license": SimpleUploadedFile("license.png", stream.getvalue(), "image/png")},
+            HTTP_X_CSRFTOKEN=self.csrf(self.client),
+        )
+        self.assertEqual(license.status_code, 200, license.content)
+        payload = {
+            "organization_name": "手机试用示例厂家", "contact_name": "张三",
+            "contact_phone": "13800138000", "request_id": str(uuid4()),
+            "license_upload_id": license.json()["data"]["license_upload_id"],
+        }
+        self.assertEqual(self.post("mobile-trial/submit", payload).status_code, 200)
+        self.assertEqual(self.post("mobile-trial/submit", payload).status_code, 200)
+        application = RootTrialApplication.objects.get(applicant=self.tourist)
+        self.assertEqual((application.contact_name, application.contact_phone), ("张三", "13800138000"))
+        self.post("cancel")
+        self.assertEqual(self.client.get("/pldp/web/portal/api/mobile-trial/").status_code, 403)
 
     def test_no_csrf_cannot_start(self):
         self.assertEqual(self.client.post('/pldp/web/portal/api/start/').status_code,403)

@@ -20,12 +20,13 @@ from django.views.decorators.csrf import csrf_exempt, csrf_protect, ensure_csrf_
 from django.views.decorators.http import require_GET, require_POST
 from account.services.auth_service import authenticate_request, ApiAuthenticationError, _wechat_token_binding
 from common.services.wechat_miniprogram_code import (
-    WeChatMiniProgramCodeError, generate_unlimited_miniprogram_code,
+    WeChatMiniProgramCodeError, generate_unlimited_miniprogram_code, generate_miniprogram_url_link,
 )
 from .models import WebLoginChallenge
 from .access import GRANT, MODULES, principal_for, browser_principal
 
 CHALLENGE='pldp_web_challenge_v1'
+MOBILE_TRIAL = 'pldp_mobile_trial_v1'
 LOGIN_SECONDS=1800
 QR_SECONDS=300
 WECHAT_LOGIN_PAGE = "pages/account/web_login/web_login"
@@ -59,22 +60,35 @@ def start(request):
             browser_principal(request)
             return response({'status':'ready','redirect':'/pldp/web/portal/'})
         except PermissionDenied:pass
+    mobile = request.GET.get("mode") == "mobile"
+    intent = request.GET.get("intent", "login")
+    if mobile and intent not in {"login", "trial"}:
+        return error("无效的授权用途。")
+    app_version = getattr(
+        settings, "WEB_NATIVE_SCAN_ENV_VERSION",
+        os.environ.get("WEB_NATIVE_SCAN_ENV_VERSION", "release").strip().lower(),
+    )
     use_wechat = (
         request.GET.get("mode") == "wechat"
         and getattr(settings, "WEB_NATIVE_SCAN_ENABLED", os.environ.get("WEB_NATIVE_SCAN_ENABLED") == "1")
     )
     mode = "legacy"
     token = None
-    if use_wechat:
+    if mobile:
+        token = secrets.token_hex(16)
+        try:
+            link = generate_miniprogram_url_link(
+                page=WECHAT_LOGIN_PAGE, token=token, env_version=app_version,
+            )
+        except WeChatMiniProgramCodeError as exc:
+            return error(exc, 502)
+    elif use_wechat:
         scene = secrets.token_hex(16)
         try:
             image, content_type = generate_unlimited_miniprogram_code(
                 scene=scene,
                 page=WECHAT_LOGIN_PAGE,
-                env_version=getattr(
-                    settings, "WEB_NATIVE_SCAN_ENV_VERSION",
-                    os.environ.get("WEB_NATIVE_SCAN_ENV_VERSION", "release").strip().lower(),
-                ),
+                env_version=app_version,
             )
             if content_type in {"image/png", "image/jpeg"}:
                 token = scene
@@ -101,9 +115,13 @@ def start(request):
         token_digest=digest(token),
         browser_digest=digest(request.session.session_key),
         expires_at=now + timedelta(seconds=QR_SECONDS),
+        principal={"mobile_intent": intent} if mobile else {},
     )
+    request.session.pop(MOBILE_TRIAL, None)
     request.session[CHALLENGE] = challenge.pk
     WebLoginChallenge.objects.filter(expires_at__lt=now - timedelta(days=1)).delete()
+    if mobile:
+        return response({"status": "pending", "url_link": link, "expires_in": QR_SECONDS})
     return response({
         "qr_image": f"data:{content_type};base64," + base64.b64encode(image).decode("ascii"),
         "expires_in": QR_SECONDS,
@@ -138,6 +156,25 @@ def status(request):
     challenge=WebLoginChallenge.objects.filter(pk=request.session.get(CHALLENGE),browser_digest=digest(request.session.session_key or ''),expires_at__gt=now,consumed_at__isnull=True).select_related('user').first()
     if not challenge:return error('二维码已过期，请刷新。',410)
     if not challenge.approved_at:return response({'status':'pending'})
+    outcome = challenge.principal.get("mobile_result")
+    if outcome in {"trial_required", "denied"}:
+        changed = WebLoginChallenge.objects.filter(
+            pk=challenge.pk, consumed_at__isnull=True, expires_at__gt=now,
+        ).update(consumed_at=now)
+        if changed != 1:
+            return error("微信授权已处理，请重新授权。", 410)
+        request.session.pop(CHALLENGE, None)
+        if outcome == "trial_required" and challenge.user and constant_time_compare(
+            challenge.binding, _wechat_token_binding(challenge.user)
+        ):
+            request.session.cycle_key()
+            rotate_token(request)
+            request.session[MOBILE_TRIAL] = {
+                "user_id": challenge.user_id, "binding": challenge.binding,
+                "expires_at": (now + timedelta(seconds=LOGIN_SECONDS)).timestamp(),
+            }
+            return response({"status": outcome})
+        return response({"status": "denied", "message": "当前微信账号没有该入口的权限。"})
     try:
         p=principal_for(challenge.user)
         if p!=challenge.principal or not constant_time_compare(challenge.binding,_wechat_token_binding(challenge.user)):
@@ -178,6 +215,7 @@ def logout(request):
 @csrf_protect
 @require_POST
 def cancel(request):
+    request.session.pop(MOBILE_TRIAL, None)
     pk=request.session.pop(CHALLENGE,None)
     if pk:WebLoginChallenge.objects.filter(pk=pk,browser_digest=digest(request.session.session_key or '')).delete()
     return response()

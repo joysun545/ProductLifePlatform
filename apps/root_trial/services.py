@@ -238,16 +238,18 @@ def application_payload(application, user):
     }
 
 
-def _request_matches(application, organization_name, media_id):
+def _request_matches(application, organization_name, media_id, contact_name, contact_phone):
     return (application.organization_name == organization_name
-            and application.license_upload_id == media_id)
+            and application.license_upload_id == media_id
+            and application.contact_name == contact_name
+            and application.contact_phone == contact_phone)
 
 
-def _existing_request(user_id, request_id, organization_name, media_id):
+def _existing_request(user_id, request_id, organization_name, media_id, contact_name, contact_phone):
     application = RootTrialApplication.objects.filter(
         applicant_id=user_id, request_id=request_id,
     ).first()
-    if application and not _request_matches(application, organization_name, media_id):
+    if application and not _request_matches(application, organization_name, media_id, contact_name, contact_phone):
         raise RootTrialError(
             "这次提交的内容已改变，请使用新的提交编号。", "REQUEST_CONTENT_CHANGED", 409,
         )
@@ -289,7 +291,7 @@ def _publish_review_task(application):
     ])
 
 
-def submit_application(user, organization_name, license_upload_id, request_id):
+def submit_application(user, organization_name, license_upload_id, request_id, *, contact_name="", contact_phone=""):
     current = _account(user)
     if not isinstance(organization_name, str):
         raise RootTrialError("请填写企业营业执照上的组织名称。")
@@ -302,7 +304,7 @@ def submit_application(user, organization_name, license_upload_id, request_id):
         with transaction.atomic():
             current = get_user_model().objects.select_for_update().get(pk=current.pk)
             _account(current)
-            existing = _existing_request(current.pk, request_uuid, name, media_id)
+            existing = _existing_request(current.pk, request_uuid, name, media_id, contact_name, contact_phone)
             if existing:
                 return existing, False
             _eligible_account(current)
@@ -310,7 +312,7 @@ def submit_application(user, organization_name, license_upload_id, request_id):
                 applicant=current, status="PENDING",
             ).first()
             if pending:
-                if _request_matches(pending, name, media_id):
+                if _request_matches(pending, name, media_id, contact_name, contact_phone):
                     return pending, False
                 raise RootTrialError("已有待审核申请，请等待审核结果。", "APPLICATION_PENDING", 409)
             media = RootTrialLicense.objects.filter(pk=media_id, owner=current).first()
@@ -320,12 +322,12 @@ def submit_application(user, organization_name, license_upload_id, request_id):
                 pass
             application = RootTrialApplication.objects.create(
                 applicant=current, organization_name=name, license_upload=media,
-                request_id=request_uuid,
+                request_id=request_uuid, contact_name=contact_name, contact_phone=contact_phone,
             )
             _publish_review_task(application)
             return application, True
     except IntegrityError:
-        existing = _existing_request(current.pk, request_uuid, name, media_id)
+        existing = _existing_request(current.pk, request_uuid, name, media_id, contact_name, contact_phone)
         if existing:
             return existing, False
         raise RootTrialError("申请状态已变化，请刷新后重试。", "APPLICATION_CONFLICT", 409) from None
