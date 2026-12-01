@@ -21,6 +21,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from account.services.auth_service import ApiAuthenticationError, authenticate_request
 from web_portal import views as portal_views
+from web_portal import ebook_bridge
 from web_portal.models import WebLoginChallenge
 
 from .models import RootTrialApplication
@@ -95,7 +96,6 @@ def api_errors(view):
 def approve_web_login(request):
     """Offer eligible visitors an application without weakening Web login."""
     user = _bearer_user(request)
-    candidate = eligibility(user)
     token = _body(request).get("token")
     if not portal_views.valid_login_token(token):
         return error("微信授权凭证无效。")
@@ -105,6 +105,9 @@ def approve_web_login(request):
         approved_at__isnull=True, consumed_at__isnull=True,
     )
     challenge = pending.first()
+    if challenge and challenge.principal.get("purpose") == ebook_bridge.PURPOSE:
+        return ebook_bridge.approve(pending, user, now)
+    candidate = eligibility(user)
     intent = challenge.principal.get("mobile_intent") if challenge else None
     if intent:
         if candidate["eligible"]:

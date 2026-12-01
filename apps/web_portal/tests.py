@@ -1,4 +1,5 @@
 import json
+import os
 import time
 from datetime import timedelta
 from unittest.mock import patch
@@ -139,6 +140,39 @@ class PortalTests(TestCase):
             content_type="application/json",
             HTTP_AUTHORIZATION="Bearer " + issue_access_token(user),
         )
+
+    def test_ebook_identity_is_purpose_bound_and_single_use(self):
+        bridge_key = "ebook-test-key-" * 3
+        url = "/pldp/web/portal/api/ebook/"
+        client = Client()
+
+        def bridge_post(action, payload, key=bridge_key):
+            return client.post(
+                url + action + "/", payload, content_type="application/json",
+                HTTP_AUTHORIZATION="Bearer " + key,
+            )
+
+        with patch.dict(os.environ, {"EBOOK_PLDP_BRIDGE_KEY": bridge_key}):
+            self.assertEqual(bridge_post("start", {}, "invalid").status_code, 403)
+            for user, expected_org in (
+                (self.users["factory_sales"], self.org.pk),
+                (self.tourist, None),
+            ):
+                with patch("web_portal.ebook_bridge.generate_miniprogram_url_link",
+                           return_value="https://wxaurl.cn/TEST") as generate:
+                    started = bridge_post("start", {"mobile": True})
+                self.assertEqual(started.status_code, 200)
+                handle = started.json()["data"]["handle"]
+                self.assertEqual(bridge_post("redeem", {"handle": handle}).json()["data"]["state"], "pending")
+                token = generate.call_args.kwargs["token"]
+                self.assertTrue(self.confirm_mobile(token, user).json()["data"]["return_to_browser"])
+                peek = bridge_post("redeem", {"handle": handle, "peek": True}).json()["data"]
+                self.assertEqual(peek, {"state": "approved"})
+                payload = bridge_post("redeem", {"handle": handle}).json()["data"]
+                self.assertEqual(payload["openid"], user.wx_openid)
+                self.assertEqual((payload["organization"] or {}).get("id"), expected_org)
+                self.assertEqual(bridge_post("redeem", {"handle": handle}).status_code, 410)
+                self.assertFalse(self.client.session.get(GRANT))
 
     def test_mobile_confirmation_keeps_role_boundary(self):
         token = self.get_mobile_token()
