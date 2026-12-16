@@ -30,6 +30,7 @@ SECRET_KEY = 'django-insecure-w6xox82m)h9*v^4==u7!(98&5u29@(g!b*&#biv&^g0_m*oexf
 DEBUG = True
 
 ALLOWED_HOSTS = [
+    "pldp.joysundigitech.com",
     "joytest.site",
     ".joytest.site",
     "8.137.204.209",
@@ -42,6 +43,7 @@ ALLOWED_HOSTS = [
 
 
 CSRF_TRUSTED_ORIGINS = [
+    "https://pldp.joysundigitech.com",
     "https://joytest.site",
     "https://www.joytest.site",
 ]
