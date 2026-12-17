@@ -642,6 +642,146 @@ body[data-jsd-site="pldp"] .mobile-demo-guide { display: none; }
 })();
 </script>
 <!-- JOYSUN MOBILE HEADER END -->
+<!-- JOYSUN PORTAL HEADER BEGIN -->
+<style>
+body > header.joysun-portal-header .bar {
+  display: flex !important;
+  height: auto !important;
+  min-height: 0 !important;
+}
+body > header.joysun-portal-header .bar > .tabs[hidden] { display: none !important; }
+body > header.joysun-portal-header .brand { border-right: 0; }
+body.joysun-portal-home #home .orbit > a.joysun-orbit-entry {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: min(165px, 44vw);
+  padding: 8px 10px;
+  border-radius: 9px;
+  text-decoration: none;
+}
+body.joysun-portal-home #home .orbit .joysun-orbit-entry .letters {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  height: 24px;
+  margin: 0;
+  border-radius: 5px;
+  background: #197969;
+  color: white;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: normal;
+}
+body.joysun-portal-home #home .orbit .joysun-orbit-entry.e .letters { background: #3d5149; }
+body.joysun-portal-home #home .orbit .joysun-orbit-entry .label {
+  margin: 0;
+  letter-spacing: normal;
+  line-height: 1.2;
+}
+body.joysun-portal-home #home .orbit .joysun-orbit-entry b { font-size: 13px; color: var(--ink, #153a33); }
+body.joysun-portal-home #home .orbit .joysun-orbit-entry small { display: block; font-size: 10px; }
+body.joysun-portal-home #home .orbit .joysun-orbit-entry:focus-visible { outline: 2px solid #197969; outline-offset: 3px; }
+@media (max-width: 760px) {
+  body.joysun-portal-home #home .home-visual { display: grid; }
+  body.joysun-portal-home #home .orbit > a.joysun-orbit-entry { padding: 5px 6px; }
+}
+body > header.joysun-app-header[data-joysun-v06-enabled] {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  min-height: 0 !important;
+  height: auto !important;
+  gap: 12px !important;
+}
+body > header.joysun-app-header[data-joysun-v06-enabled] > .joysun-identity-slot {
+  width: auto !important;
+  min-width: 0;
+}
+body > header.joysun-app-header[data-joysun-v06-enabled] > .joysun-app-actions {
+  display: flex !important;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: nowrap;
+  width: auto !important;
+}
+@media (max-width: 760px) {
+  html body > header.joysun-app-header[data-joysun-v06-enabled] {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: auto auto !important;
+    flex: 0 0 auto !important;
+    padding: 8px 12px !important;
+    gap: 5px !important;
+  }
+  html body > header.joysun-app-header[data-joysun-v06-enabled] > .joysun-identity-slot { grid-row: 1; }
+  html body > header.joysun-app-header[data-joysun-v06-enabled] > .joysun-app-actions {
+    grid-row: 2;
+    justify-content: flex-start;
+    gap: 4px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+  html body > header.joysun-app-header[data-joysun-v06-enabled] > .joysun-app-actions > :is(a,button) {
+    flex: 1 1 0;
+    min-width: 0 !important;
+    width: auto !important;
+    min-height: 40px;
+    padding: 4px !important;
+    text-align: center;
+    white-space: normal !important;
+    font-size: clamp(10px, 3.1vw, 13px) !important;
+  }
+}
+</style>
+<script>
+function updateJoySunHeader(shadowStyles) {
+  const header = document.querySelector('body > header');
+  if (!header) return;
+
+  const orbit = document.querySelector('#home .home-visual .orbit');
+  if (orbit) {
+    const tabs = header.querySelector('.bar > .tabs');
+    if (!tabs) return;
+    const entries = [...tabs.querySelectorAll('a.tab[href]')];
+    const cards = [...orbit.querySelectorAll(':scope > a[href]')];
+    for (const card of cards) {
+      const entry = entries.find(link => link.href === card.href);
+      if (!entry) continue;
+      card.replaceChildren(...Array.from(entry.children, child => child.cloneNode(true)));
+      card.classList.add('joysun-orbit-entry');
+    }
+    // Leave any unmatched header navigation available.
+    if (entries.length && entries.every(entry => cards.some(card => card.href === entry.href))) {
+      tabs.hidden = true;
+      header.classList.add('joysun-portal-header');
+      document.body.classList.add('joysun-portal-home');
+    }
+    return;
+  }
+
+  const slot = header.querySelector('[data-joysun-v06]');
+  const shadow = slot?.shadowRoot;
+  const row = shadow?.querySelector('.jsd-row');
+  const projects = row?.querySelector('.tabs');
+  const current = projects?.querySelector('[aria-current="page"], .active');
+  const actions = [...header.children].find(child => child.matches('nav, .actions'));
+  if (!current || !actions) return;
+
+  for (const project of projects.children) project.hidden = project !== current;
+  const style = document.createElement('style');
+  style.textContent = shadowStyles;
+  shadow.append(style);
+  slot.classList.add('joysun-identity-slot');
+  actions.classList.add('joysun-app-actions');
+  header.classList.add('joysun-app-header');
+}
+
+window.addEventListener('load', () => updateJoySunHeader(":host .jsd-row {\n  display: flex !important;\n  align-items: center !important;\n  flex-wrap: nowrap !important;\n  gap: clamp(8px, 1.4vw, 22px) !important;\n  width: auto !important;\n  height: auto !important;\n  min-height: 0 !important;\n  padding: 0 !important;\n}\n:host .jsd-row > .brand { flex: 0 0 auto; }\n:host .jsd-row > .tabs {\n  display: flex !important;\n  width: auto !important;\n  overflow: visible !important;\n}\n:host .jsd-row > .tabs > .tab[hidden] { display: none !important; }\n@media (max-width: 760px) {\n  :host .jsd-row > .brand { gap: 7px !important; padding-right: 8px !important; margin: 0 !important; }\n  :host .jsd-row > .brand .mark { width: 44px !important; height: 44px !important; flex: 0 0 44px; }\n  :host .jsd-row > .brand strong { font-size: clamp(12px, 4vw, 20px) !important; }\n  :host .jsd-row > .brand .brand-text > span { font-size: 11px !important; }\n  :host .jsd-row > .tabs > .tab { padding: 3px !important; min-width: 0 !important; white-space: normal !important; }\n  :host .jsd-row .tab .label b { font-size: 12px !important; }\n  :host .jsd-row .tab .label small { white-space: normal !important; font-size: 9px !important; }\n}\n"), {once: true});</script>
+<!-- JOYSUN PORTAL HEADER END -->
 </head><body>
 <canvas id="pldp-fourier-background" aria-hidden="true"></canvas>
 
